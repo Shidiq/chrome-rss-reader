@@ -38,7 +38,7 @@ body {
   font: 14px/1.5 system-ui, sans-serif;
   background: var(--bg);
   color: var(--fg);
-  /* viewport-locked layout: hanya <main> yang scroll.
+  /* viewport-locked layout: hanya #scroller yang scroll.
      Mencegah scrollbar body muncul/hilang saat konten render,
      yang memicu "ResizeObserver loop" di host side panel. */
   display: flex;
@@ -47,14 +47,18 @@ body {
 }
 
 /* ---- top bar ---- */
+/* Sticky di dalam #scroller, bukan sibling-nya: area topbar tetap ikut
+   menerima wheel/trackpad sehingga tidak ada dead zone. */
 #topbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
-  flex: 0 0 auto;
 }
 
 #topbar h1 {
@@ -83,15 +87,20 @@ body {
   background: var(--hover);
 }
 
-main {
-  padding: 10px;
+#scroller {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  /* tetap hidden supaya lebar konten stabil (lihat catatan ResizeObserver);
+     blok lebar seperti <pre>/<table> menggulir di dalam kotaknya sendiri */
   overflow-x: hidden;
   /* gutter selalu direservasi -> lebar konten tidak berubah saat scrollbar muncul */
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
+}
+
+#views {
+  padding: 10px;
 }
 
 /* ---- tambah feed ---- */
@@ -293,6 +302,13 @@ li.unread .row-title::before {
   padding: 10px;
   border-radius: 8px;
   font-size: 13px;
+}
+
+#reader-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
 }
 
 #reader-content blockquote {

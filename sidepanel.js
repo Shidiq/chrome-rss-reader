@@ -44,20 +44,38 @@ const views = {
 // state navigasi: {name:'feeds'} | {name:'articles', feedId} | {name:'reader', feedId, item}
 let current = { name: 'feeds' };
 
+const scroller = $('scroller');
+
+// Semua view berbagi satu scroller, jadi offset lama ikut terbawa saat berpindah:
+// daftar artikel bisa muncul di tengah, dan reader mewarisi posisi view sebelumnya.
+// Simpan offset per view, pulihkan setelah render selesai (sebelum itu konten
+// masih kosong dan browser meng-clamp scrollTop ke 0).
+const scrollMemory = new Map();
+const viewKey = (state) => (state.name === 'articles' ? `articles:${state.feedId}` : state.name);
+
 // ---------- navigasi ----------
 
-function show(state) {
+async function show(state) {
+  const from = viewKey(current);
+  const to = viewKey(state);
+  if (from !== to) scrollMemory.set(from, scroller.scrollTop);
+
   current = state;
   for (const [name, el] of Object.entries(views)) el.hidden = name !== state.name;
   $('btn-back').hidden = state.name === 'feeds';
   $('btn-mark-all').hidden = state.name !== 'articles';
+
   if (state.name === 'feeds') {
     $('topbar-title').textContent = 'Feed';
-    renderFeeds();
+    await renderFeeds();
+    scroller.scrollTop = scrollMemory.get(to) ?? 0;
   } else if (state.name === 'articles') {
-    renderArticles(state.feedId);
+    await renderArticles(state.feedId);
+    scroller.scrollTop = scrollMemory.get(to) ?? 0;
   } else if (state.name === 'reader') {
-    openReader(state.feedId, state.item);
+    // artikel baru selalu mulai dari atas
+    scroller.scrollTop = 0;
+    await openReader(state.feedId, state.item);
   }
 }
 
