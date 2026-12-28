@@ -81,6 +81,26 @@ const box = () => document.createElement('div');
   assert(c.querySelector('source').getAttribute('srcset') === 'https://e.com/a.webp 1x', '<source> lazy srcset dipromosikan');
 }
 
+// --- regresi 0.0.4 ---
+{
+  const c = box();
+  const url = (w) => `https://cdn.com/fetch/w_${w},c_limit,f_auto/x.png ${w}w`;
+  renderSanitized(c, `<img src="a.png" srcset="${url(424)}, ${url(848)}">`, 'https://e.com/');
+  assert(c.querySelector('img').getAttribute('srcset') === `${url(424)}, ${url(848)}`, 'koma di dalam URL srcset (Substack/Cloudinary) utuh');
+  assert(c.querySelector('img').getAttribute('loading') === 'lazy', 'gambar dimuat lazy');
+}
+{
+  const c = box();
+  renderSanitized(c, '<img srcset="/a.png 1x,/b.png 2x">', 'https://e.com/');
+  assert(c.querySelector('img').getAttribute('srcset') === 'https://e.com/a.png 1x, https://e.com/b.png 2x', 'srcset tanpa spasi setelah koma');
+}
+{
+  const c = box();
+  renderSanitized(c, '<svg><style>body{display:none}</style><circle r="1"></circle></svg><p style="position:fixed">x</p>', 'https://e.com/');
+  assert(!c.querySelector('style') && c.querySelector('circle'), '<style> di dalam svg dibuang');
+  assert(!c.querySelector('[style]'), 'style inline dibuang');
+}
+
 // --- integrasi: Readability + sanitasi pada halaman utuh ---
 const ART_URL = 'https://contoh.test/artikel-lazy-load/';
 try {

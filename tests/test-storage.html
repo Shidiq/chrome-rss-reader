@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="id">
+<head><meta charset="utf-8"><title>storage test</title></head>
+<body>
+<pre id="out">running…</pre>
+<script type="module">
+// chrome.storage.local tiruan: async dan menyalin nilai, seperti aslinya.
+const db = {};
+const tick = () => new Promise((r) => setTimeout(r, 1));
+window.chrome = { storage: { local: {
+  async get(key) { await tick(); return key in db ? { [key]: structuredClone(db[key]) } : {}; },
+  async set(values) { await tick(); Object.assign(db, structuredClone(values)); },
+  async remove(key) { await tick(); delete db[key]; },
+} } };
+
+const results = [];
+const assert = (cond, msg) => results.push(`${cond ? 'PASS' : 'FAIL'}: ${msg}`);
+const items = (n) => Array.from({ length: n }, (_, i) => ({ id: `i${i}`, title: `${i}`, link: 'https://e.com', published: i }));
+
+try {
+  const S = await import('../common/storage.js');
+
+  const feeds = await Promise.all([0, 1, 2, 3].map((i) => S.addFeed({ url: `https://e.com/${i}`, title: `${i}` })));
+  assert((await S.getFeeds()).length === 4, 'tambah feed serempak tidak saling menimpa');
+
+  await Promise.all(feeds.map((f) => S.updateFeed(f.id, { lastFetched: 1 })));
+  assert((await S.getFeeds()).every((f) => f.lastFetched === 1), 'updateFeed serempak tidak saling menimpa');
+
+  const [a, b] = feeds;
+  await S.mergeItems(a.id, items(5));
+  await Promise.all(['i0', 'i1', 'i2'].map((id) => S.markRead(a.id, id)));
+  assert((await S.getItems(a.id)).filter((i) => i.read).length === 3, 'markRead serempak tidak saling menimpa');
+  assert((await S.getUnreadCounts()).total === 2, 'hitungan unread ikut markRead');
+
+  assert((await S.mergeItems(a.id, items(6))) === 1, 'mergeItems mengembalikan jumlah item baru');
+  assert((await S.getUnreadCounts()).counts[a.id] === 3, 'merge mempertahankan status read');
+
+  delete db.feeds.find((f) => f.id === a.id).unread;
+  assert((await S.getUnreadCounts()).total === 3, 'data lama tanpa field unread tetap terhitung');
+
+  await Promise.all([S.removeFeed(b.id), S.mergeItems(b.id, items(3))]);
+  assert(!(`items:${b.id}` in db) && !db.feeds.some((f) => f.id === b.id), 'feed yang dihapus saat di-fetch tidak meninggalkan item');
+
+  const { decode } = await import('../common/fetch-text.js');
+  const latin1 = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0)).buffer;
+  assert(
+    decode(latin1('caf\u00e9'), 'text/html; charset=ISO-8859-1') === 'caf\u00e9' &&
+      decode(latin1('<?xml version="1.0" encoding="iso-8859-1"?>caf\u00e9'), '').endsWith('caf\u00e9') &&
+      decode(new TextEncoder().encode('caf\u00e9').buffer, 'text/html; charset=ngawur') === 'caf\u00e9',
+    'charset dari header, deklarasi XML, dan fallback UTF-8',
+  );
+} catch (err) {
+  results.push('ERROR: ' + err.message);
+}
+
+const pass = results.filter((r) => r.startsWith('PASS')).length;
+document.getElementById('out').textContent = results.join('\n') + `\n\nTOTAL: ${pass} pass, ${results.length - pass} fail`;
+</script>
+</body>
+</html>

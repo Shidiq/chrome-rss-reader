@@ -18,30 +18,42 @@
 
 /**
  * @param {string} xmlText
+ * @param {string} [baseUrl]  alamat feed, untuk link artikel yang relatif
  * @returns {ParsedFeed}
  * @throws {Error} jika bukan XML feed yang dikenali
  */
-export function parseFeed(xmlText) {
-  const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
+export function parseFeed(xmlText, baseUrl) {
+  // trim: spasi/baris kosong sebelum <?xml membuat parser menolak seluruh feed
+  const doc = new DOMParser().parseFromString(xmlText.trim(), 'text/xml');
   if (doc.querySelector('parsererror')) {
     throw new Error('Bukan XML valid');
   }
-  const root = doc.documentElement;
-  const rootName = root.localName.toLowerCase();
+  const rootName = doc.documentElement.localName.toLowerCase();
+  const parse = { rss: parseRss2, feed: parseAtom, rdf: parseRdf }[rootName];
+  if (!parse) throw new Error(`Format feed tidak dikenali: <${rootName}>`);
 
-  if (rootName === 'rss') return parseRss2(doc);
-  if (rootName === 'feed') return parseAtom(doc);
-  if (rootName === 'rdf') return parseRdf(doc);
-  throw new Error(`Format feed tidak dikenali: <${rootName}>`);
+  const feed = parse(doc);
+  return {
+    ...feed,
+    title: decodeEntities(feed.title),
+    // id sengaja tetap mentah supaya status baca item yang sudah tersimpan tidak hilang
+    items: feed.items
+      .map((i) => ({ ...i, title: decodeEntities(i.title), link: httpUrl(i.link, baseUrl) }))
+      .filter((i) => i.link),
+  };
 }
 
 function parseRss2(doc) {
   const channel = doc.querySelector('channel');
   if (!channel) throw new Error('RSS tanpa <channel>');
   const items = [...channel.getElementsByTagName('item')].map((item) => {
-    const link = childText(item, 'link');
+    const guid = childText(item, 'guid');
+    // Menurut spec RSS, guid adalah permalink kecuali isPermaLink="false".
+    const guidIsLink =
+      /^https?:/i.test(guid) && childEl(item, 'guid').getAttribute('isPermaLink') !== 'false';
+    const link = childText(item, 'link') || (guidIsLink ? guid : '');
     return {
-      id: childText(item, 'guid') || link,
+      id: guid || link,
       title: childText(item, 'title'),
       link,
       author: qualifiedText(item, 'dc', 'creator') || childText(item, 'author'),
@@ -52,7 +64,7 @@ function parseRss2(doc) {
   return {
     title: childText(channel, 'title'),
     siteUrl: childText(channel, 'link'),
-    items: items.filter((i) => i.link),
+    items,
   };
 }
 
@@ -66,13 +78,13 @@ function parseAtom(doc) {
       link,
       author: textOf(entry.querySelector('author > name')),
       published: parseDate(childText(entry, 'published') || childText(entry, 'updated')),
-      summary: childText(entry, 'content') || childText(entry, 'summary'),
+      summary: atomHtml(entry, 'content') || atomHtml(entry, 'summary'),
     };
   });
   return {
     title: childText(feed, 'title'),
     siteUrl: atomLink(feed),
-    items: entries.filter((i) => i.link),
+    items: entries,
   };
 }
 
@@ -92,7 +104,7 @@ function parseRdf(doc) {
   return {
     title: channel ? childText(channel, 'title') : '',
     siteUrl: channel ? childText(channel, 'link') : '',
-    items: items.filter((i) => i.link),
+    items,
   };
 }
 
@@ -109,12 +121,21 @@ function atomLink(el) {
   return fallback;
 }
 
-// Teks anak langsung dengan nama lokal tertentu (abaikan namespace prefix).
+// type="xhtml" menaruh markup sebagai elemen XML, bukan teks ter-escape.
+function atomHtml(entry, localName) {
+  const el = childEl(entry, localName);
+  return el?.getAttribute('type') === 'xhtml' ? el.innerHTML.trim() : textOf(el);
+}
+
+// Anak langsung dengan nama lokal tertentu. Yang se-prefix dengan induknya menang,
+// supaya <atom:link> atau <media:title> tidak menutupi <link>/<title> yang asli.
+function childEl(parent, localName) {
+  const matches = [...parent.children].filter((c) => c.localName === localName);
+  return matches.find((c) => c.prefix === parent.prefix) ?? matches[0];
+}
+
 function childText(parent, localName) {
-  for (const child of parent.children) {
-    if (child.localName === localName) return textOf(child);
-  }
-  return '';
+  return textOf(childEl(parent, localName));
 }
 
 // Elemen ber-namespace seperti <content:encoded> / <dc:creator>: qualified name
@@ -132,6 +153,21 @@ function qualifiedText(parent, prefix, localName) {
 
 function textOf(el) {
   return el ? el.textContent.trim() : '';
+}
+
+// Judul sering ter-escape ganda, mis. <![CDATA[Don&#8217;t]]>. <textarea> hanya
+// men-decode entity; tag di dalam judul tetap jadi teks.
+function decodeEntities(str) {
+  if (!str.includes('&')) return str;
+  const el = document.createElement('textarea');
+  el.innerHTML = str;
+  return el.value;
+}
+
+function httpUrl(link, baseUrl) {
+  if (!link || !URL.canParse(link, baseUrl)) return '';
+  const url = new URL(link, baseUrl);
+  return /^https?:$/.test(url.protocol) ? url.href : '';
 }
 
 function parseDate(str) {

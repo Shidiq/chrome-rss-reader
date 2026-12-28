@@ -1,5 +1,6 @@
 // Service worker: polling feed berkala, merge item, badge unread.
 
+import { fetchText } from './common/fetch-text.js';
 import { getFeeds, updateFeed, mergeItems, getUnreadCounts } from './common/storage.js';
 
 const POLL_ALARM = 'poll-feeds';
@@ -41,18 +42,24 @@ chrome.storage.onChanged.addListener((_changes, area) => {
   badgeTimer = setTimeout(updateBadge, 250);
 });
 
-async function pollAllFeeds() {
-  const feeds = await getFeeds();
-  await Promise.allSettled(feeds.map(pollFeed));
-  await updateBadge();
+// Startup dan alarm yang terlewat bisa menyala bersamaan; cukup satu putaran fetch.
+let polling = null;
+function pollAllFeeds() {
+  polling ??= (async () => {
+    const feeds = await getFeeds();
+    await Promise.allSettled(feeds.map(pollFeed));
+    await updateBadge();
+  })().finally(() => {
+    polling = null;
+  });
+  return polling;
 }
 
 async function pollFeed(feed) {
   try {
-    const res = await fetch(feed.url, { credentials: 'omit' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const xml = await res.text();
-    const parsed = await parseInOffscreen(xml);
+    // no-cache = revalidasi (ETag/304), supaya refresh tidak menyajikan salinan basi
+    const { text, url } = await fetchText(feed.url, { cache: 'no-cache' });
+    const parsed = await parseInOffscreen(text, url);
     await mergeItems(feed.id, parsed.items);
     await updateFeed(feed.id, {
       lastFetched: Date.now(),
@@ -64,32 +71,32 @@ async function pollFeed(feed) {
   }
 }
 
-async function parseInOffscreen(xml) {
+async function parseInOffscreen(xml, url) {
   await ensureOffscreen();
-  const reply = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'parse-feed', xml });
+  const reply = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'parse-feed', xml, url });
   if (!reply?.ok) throw new Error(reply?.error || 'Gagal parse feed');
   return reply.feed;
 }
 
-let offscreenCreating = null;
-async function ensureOffscreen() {
-  const contexts = await chrome.runtime.getContexts({
-    contextTypes: ['OFFSCREEN_DOCUMENT'],
+// Pengecekan ikut di dalam promise bersama: getContexts() sudah melaporkan dokumen
+// yang masih dimuat, padahal listener pesannya belum terpasang.
+let offscreenReady = null;
+function ensureOffscreen() {
+  offscreenReady ??= (async () => {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+    });
+    if (contexts.length > 0) return;
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['DOM_PARSER', 'MATCH_MEDIA'],
+      justification:
+        'Parsing XML feed RSS/Atom dan deteksi tema terang/gelap — DOMParser dan matchMedia tidak tersedia di service worker',
+    });
+  })().finally(() => {
+    offscreenReady = null;
   });
-  if (contexts.length > 0) return;
-  if (!offscreenCreating) {
-    offscreenCreating = chrome.offscreen
-      .createDocument({
-        url: 'offscreen.html',
-        reasons: ['DOM_PARSER', 'MATCH_MEDIA'],
-        justification:
-          'Parsing XML feed RSS/Atom dan deteksi tema terang/gelap — DOMParser dan matchMedia tidak tersedia di service worker',
-      })
-      .finally(() => {
-        offscreenCreating = null;
-      });
-  }
-  await offscreenCreating;
+  return offscreenReady;
 }
 
 // Chrome tidak mendukung varian icon per tema di manifest, jadi icon ditukar

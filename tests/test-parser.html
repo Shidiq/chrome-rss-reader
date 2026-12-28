@@ -91,6 +91,24 @@ try {
   let threw = false;
   try { parseFeed('<html><body>bukan feed</body></html>'); } catch { threw = true; }
   assert(threw, 'html ditolak');
+
+  // --- regresi 0.0.4 ---
+  const BASE = 'https://e.com/blog/feed.xml';
+  const one = (item) => parseFeed(`
+<?xml version="1.0"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><channel>
+<title>T</title><atom:link href="${BASE}" rel="self"/><link>https://e.com</link><item>${item}</item></channel></rss>`, BASE);
+  const L = '<link>https://e.com/1</link>';
+  assert(one(L).items.length === 1, 'baris kosong sebelum <?xml diterima');
+  assert(one(L).siteUrl === 'https://e.com', '<atom:link> tidak menutupi <link>');
+  assert(one(`<media:title>M</media:title><title>asli</title>${L}`).items[0].title === 'asli', '<media:title> tidak menutupi <title>');
+  assert(one(`<title><![CDATA[Don&#8217;t &amp; <b>]]></title>${L}`).items[0].title === 'Don\u2019t & <b>', 'entity di judul di-decode, tag tetap teks');
+  const rel = one('<link>/1</link>').items[0];
+  assert(rel.link === 'https://e.com/1' && rel.id === '/1', 'link relatif diabsolutkan, id tetap');
+  assert(one('<guid>https://e.com/g</guid>').items[0]?.link === 'https://e.com/g', 'guid permalink jadi link');
+  assert(one('<guid isPermaLink="false">https://e.com/g</guid>').items.length === 0, 'guid isPermaLink=false bukan link');
+  assert(one('<link>javascript:alert(1)</link>').items.length === 0, 'link non-http dibuang');
+  const xhtml = parseFeed('<feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="https://e.com/1"/><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>satu</p><p>dua</p></div></content></entry></feed>');
+  assert(xhtml.items[0].summary.includes('<p>satu</p><p>dua</p>'), 'atom xhtml mempertahankan markup');
 } catch (err) {
   results.push('ERROR: ' + err.message);
 }

@@ -28,6 +28,10 @@ const LAZY_SRCSET_ATTRS = [
 const URL_ATTRS = new Set(['href', 'src', 'srcset', 'poster']);
 const SAFE_PROTOCOLS = ['http:', 'https:', 'mailto:'];
 
+// URL di srcset boleh mengandung koma (CDN Substack, Cloudinary: w_424,c_limit),
+// jadi pemisah kandidat hanya koma setelah descriptor atau di ujung URL.
+const SRCSET_CANDIDATE = /(\S+)(\s+[\d.]+[wxh])?\s*(?:,|$)/g;
+
 export function renderSanitized(container, html, baseUrl) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   sanitizeTree(doc.body, baseUrl);
@@ -40,7 +44,8 @@ export function sanitizeTree(root, baseUrl) {
 
   while (walker.nextNode()) {
     const el = walker.currentNode;
-    if (BLOCKED_TAGS.has(el.tagName)) {
+    // tagName elemen SVG huruf kecil: <svg><style> tetap berlaku ke seluruh panel
+    if (BLOCKED_TAGS.has(el.tagName.toUpperCase())) {
       toRemove.push(el);
       continue;
     }
@@ -50,13 +55,15 @@ export function sanitizeTree(root, baseUrl) {
 
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
-      if (name.startsWith('on')) {
+      // style inline bisa menutupi UI panel dan merusak kontras di dark mode
+      if (name.startsWith('on') || name === 'style') {
         el.removeAttribute(attr.name);
       } else if (URL_ATTRS.has(name)) {
         sanitizeUrlAttr(el, attr.name, baseUrl, isMedia);
       }
     }
 
+    if (el.tagName === 'IMG') el.setAttribute('loading', 'lazy');
     if (el.tagName === 'A') {
       el.setAttribute('target', '_blank');
       el.setAttribute('rel', 'noopener noreferrer');
@@ -118,13 +125,11 @@ function sanitizeSrcset(el, attrName, value, baseUrl) {
   // biarkan apa adanya karena sudah absolut.
   if (/data:/i.test(value)) return;
   try {
-    const rewritten = value
-      .split(',')
-      .map((part) => {
-        const [url, ...descriptors] = part.trim().split(/\s+/);
+    const rewritten = [...value.matchAll(SRCSET_CANDIDATE)]
+      .map(([, url, descriptor = '']) => {
         const abs = new URL(url, baseUrl);
         if (!SAFE_PROTOCOLS.includes(abs.protocol)) throw new Error('protokol tidak aman');
-        return [abs.href, ...descriptors].join(' ');
+        return abs.href + descriptor;
       })
       .join(', ');
     el.setAttribute(attrName, rewritten);

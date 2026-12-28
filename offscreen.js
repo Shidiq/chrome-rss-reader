@@ -11,7 +11,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === 'parse-feed') {
     try {
-      sendResponse({ ok: true, feed: parseFeed(message.xml) });
+      sendResponse({ ok: true, feed: parseFeed(message.xml, message.url) });
     } catch (err) {
       sendResponse({ ok: false, error: err.message });
     }

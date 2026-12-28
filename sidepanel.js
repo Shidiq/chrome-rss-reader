@@ -2,6 +2,7 @@
 // Readability tersedia sebagai global dari lib/readability.js (classic script).
 
 import { parseFeed } from './common/feed-parser.js';
+import { fetchText } from './common/fetch-text.js';
 import { renderSanitized } from './common/sanitize.js';
 import {
   getFeeds,
@@ -68,10 +69,10 @@ async function show(state) {
   if (state.name === 'feeds') {
     $('topbar-title').textContent = 'Feed';
     await renderFeeds();
-    scroller.scrollTop = scrollMemory.get(to) ?? 0;
+    if (current === state) scroller.scrollTop = scrollMemory.get(to) ?? 0;
   } else if (state.name === 'articles') {
     await renderArticles(state.feedId);
-    scroller.scrollTop = scrollMemory.get(to) ?? 0;
+    if (current === state) scroller.scrollTop = scrollMemory.get(to) ?? 0;
   } else if (state.name === 'reader') {
     // artikel baru selalu mulai dari atas
     scroller.scrollTop = 0;
@@ -164,8 +165,7 @@ $('form-add-url').addEventListener('submit', async (e) => {
   e.preventDefault();
   const url = $('input-url').value.trim();
   if (!url) return;
-  await subscribe(url);
-  $('input-url').value = '';
+  if (await subscribe(url)) $('input-url').value = '';
 });
 
 $('btn-add-tab').addEventListener('click', addFromActiveTab);
@@ -203,9 +203,10 @@ async function addFromActiveTab() {
 }
 
 // Dieksekusi DI DALAM halaman via chrome.scripting — tidak boleh mengacu variabel luar.
+// text/xml+oembed ada di tiap artikel WordPress dan bukan feed.
 function detectFeedsInPage() {
   const links = document.querySelectorAll(
-    'link[rel="alternate"][type*="rss"], link[rel="alternate"][type*="atom"], link[rel="alternate"][type*="xml"]'
+    'link[rel~="alternate"][href]:is([type*="rss"], [type*="atom"], [type*="xml"]):not([type*="oembed"])'
   );
   const seen = new Set();
   const out = [];
@@ -220,16 +221,20 @@ function detectFeedsInPage() {
 
 async function probeCommonPaths(pageUrl) {
   const origin = new URL(pageUrl).origin;
-  for (const path of ['/feed', '/feed/', '/rss.xml', '/atom.xml', '/index.xml', '/rss']) {
+  const paths = ['/feed', '/feed/', '/rss.xml', '/atom.xml', '/index.xml', '/rss'];
+  // Semua dicoba serentak, tapi hasilnya diperiksa sesuai urutan prioritas.
+  const attempts = paths.map(async (path) => {
     const url = origin + path;
     try {
-      const res = await fetch(url, { credentials: 'omit' });
-      if (!res.ok) continue;
-      const parsed = parseFeed(await res.text());
-      return [{ url, title: parsed.title || url }];
+      const { text } = await fetchText(url);
+      return { url, title: parseFeed(text).title || url };
     } catch {
-      // bukan feed, lanjut path berikutnya
+      return null; // bukan feed
     }
+  });
+  for (const attempt of attempts) {
+    const found = await attempt;
+    if (found) return [found];
   }
   return [];
 }
@@ -250,31 +255,34 @@ function showCandidates(candidates) {
   }
 }
 
+// Return true kalau feed berhasil ditambahkan.
 async function subscribe(url) {
   setAddStatus(`Memvalidasi ${url}…`);
   try {
-    const res = await fetch(url, { credentials: 'omit' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const parsed = parseFeed(await res.text());
+    const { text, url: finalUrl } = await fetchText(url);
+    const parsed = parseFeed(text, finalUrl);
     const feed = await addFeed({ url, title: parsed.title, siteUrl: parsed.siteUrl });
     await mergeItems(feed.id, parsed.items);
     await updateFeed(feed.id, { lastFetched: Date.now() });
     setAddStatus(`✓ "${feed.title}" ditambahkan (${parsed.items.length} artikel)`);
     renderFeeds();
+    return true;
   } catch (err) {
     setAddStatus(`Gagal menambah feed: ${err.message}`, true);
+    return false;
   }
 }
 
 // ---------- tampilan 2: daftar artikel ----------
 
 async function renderArticles(feedId) {
-  const feeds = await getFeeds();
+  const [feeds, items] = await Promise.all([getFeeds(), getItems(feedId)]);
+  // Pengguna sudah pindah tampilan selagi storage dibaca.
+  if (current.name !== 'articles' || current.feedId !== feedId) return;
   const feed = feeds.find((f) => f.id === feedId);
   if (!feed) return show({ name: 'feeds' });
   $('topbar-title').textContent = feed.title;
 
-  const items = await getItems(feedId);
   const list = $('article-list');
   list.replaceChildren();
   $('articles-empty').hidden = items.length > 0;
@@ -301,14 +309,17 @@ async function renderArticles(feedId) {
   }
 }
 
+const dateFormat = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+
 function formatDate(ms) {
-  if (!ms) return '';
-  return new Date(ms).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+  return ms ? dateFormat.format(ms) : '';
 }
 
 function snippet(html, max = 90) {
   if (!html) return '';
-  const text = new DOMParser().parseFromString(html, 'text/html').body.textContent.trim();
+  // shortcut: hanya 4000 karakter pertama yang di-parse; naikkan kalau cuplikan
+  // kosong pada feed yang isinya diawali markup sangat panjang.
+  const text = new DOMParser().parseFromString(html.slice(0, 4000), 'text/html').body.textContent.trim();
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
@@ -326,18 +337,20 @@ async function openReader(feedId, item) {
   status.classList.remove('error');
   status.textContent = 'Memuat artikel…';
 
-  markRead(feedId, item.id); // tidak perlu ditunggu
+  if (!item.read) markRead(feedId, item.id); // tidak perlu ditunggu
 
   try {
-    const article = await fetchAndExtract(item.link);
+    const { article, baseUrl } = await fetchAndExtract(item.link);
+    if (current.item !== item) return; // artikel lain sudah dibuka selagi menunggu
     status.hidden = true;
     if (article.byline) {
       $('reader-meta').textContent = [article.byline, formatDate(item.published)]
         .filter(Boolean)
         .join(' · ');
     }
-    renderSanitized($('reader-content'), article.content, item.link);
+    renderSanitized($('reader-content'), article.content, baseUrl);
   } catch (err) {
+    if (current.item !== item) return;
     // Fallback: konten dari feed
     if (item.summary) {
       status.textContent = 'Ekstraksi gagal — menampilkan isi dari feed.';
@@ -349,18 +362,18 @@ async function openReader(feedId, item) {
   }
 }
 
-async function fetchAndExtract(url) {
-  const res = await fetch(url, { credentials: 'omit' });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const html = await res.text();
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  // Base URL agar Readability & resolusi URL relatif benar
+async function fetchAndExtract(link) {
+  const { text, url, type } = await fetchText(link);
+  if (type && !/html/i.test(type)) throw new Error(`Bukan halaman HTML (${type})`);
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  // Base URL agar Readability & resolusi URL relatif benar: alamat setelah redirect,
+  // digabung <base> milik halaman kalau ada.
   const base = doc.createElement('base');
-  base.href = url;
+  base.href = new URL(doc.querySelector('base[href]')?.getAttribute('href') ?? '', url).href;
   doc.head.prepend(base);
   const article = new Readability(doc).parse();
   if (!article?.content) throw new Error('Konten tidak dapat diekstrak');
-  return article;
+  return { article, baseUrl: base.href };
 }
 
 // ---------- init ----------

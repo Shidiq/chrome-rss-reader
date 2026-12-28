@@ -25,7 +25,8 @@ RSS reader di Chrome Side Panel. Manifest V3, vanilla JS, tanpa build step.
 | `sidepanel.js` | UI: feed list → article list → reader view; tambah feed; sanitasi HTML |
 | `common/feed-parser.js` | Normalisasi RSS 2.0 / Atom / RDF → objek item |
 | `common/sanitize.js` | Sanitasi HTML remote + pemulihan gambar lazy-load |
-| `common/storage.js` | Skema & helper `chrome.storage.local` (cap 100 item/feed) |
+| `common/fetch-text.js` | Fetch + decode sesuai charset, dengan batas waktu 20 detik |
+| `common/storage.js` | Skema & helper `chrome.storage.local` (cap 100 item/feed), tulisan diserialkan dengan Web Locks |
 | `lib/readability.js` | Vendored Mozilla Readability v0.5.0 (Apache-2.0) |
 | `icons/light/`, `icons/dark/` | Icon toolbar 16/32/48/128 px, dua varian tema |
 
@@ -59,5 +60,6 @@ penukaran itu sendiri sebelum render.
 python3 -m http.server 8765
 ```
 
-- `http://localhost:8765/tests/test-parser.html` — parseFeed untuk RSS 2.0, Atom, RDF (20 assertion)
-- `http://localhost:8765/tests/test-sanitize.html` — sanitasi, lazy-load, dan integrasi Readability (21 assertion)
+- `http://localhost:8765/tests/test-parser.html` — parseFeed untuk RSS 2.0, Atom, RDF (29 assertion)
+- `http://localhost:8765/tests/test-sanitize.html` — sanitasi, lazy-load, dan integrasi Readability (26 assertion)
+- `http://localhost:8765/tests/test-storage.html` — operasi storage serempak, hitungan unread, decode charset (9 assertion)

@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "RSS Reader",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "RSS reader di side panel: tambah feed dari tab aktif, baca artikel dalam reader view",
   "permissions": [
     "sidePanel",
     "storage",
+    "unlimitedStorage",
     "alarms",
     "offscreen",
     "scripting",
